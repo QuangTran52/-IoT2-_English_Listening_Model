@@ -4,10 +4,17 @@
 
 Firmware được thiết kế cho bo **ESP32-D0WD-V3 (`ESP32-32D`, không có PSRAM — `Psram=0`)**, kết nối Wi-Fi để kiểm tra phiên bản bài nghe từ backend trên Render, tải file MP3 về thẻ nhớ SD qua bus VSPI, lưu phiên bản vào `/version.txt` và giải mã/phát âm thanh ra ampli I2S **MAX98357A**.
 
+### Nguồn cấp & lưu ý mạch điện thực tế
+* **Nguồn `5.5V` ngoài cho thẻ SD & loa MAX98357A:** Cả module thẻ SD và ampli **MAX98357A** đều được cấp nguồn `5.5V` từ nguồn ngoài riêng, **không lấy dòng tải lớn từ chân 5V/3V3 của ESP32**.
+* **Nối chung GND (Common Ground):** Bắt buộc nối chung **GND** của nguồn `5.5V` ngoài với **GND** của ESP32-32D làm tham chiếu chung cho tín hiệu SPI (`GPIO 5, 18, 19, 23`) và I2S (`GPIO 16, 17, 21`).
+* **Bảo vệ mức điện áp logic `3.3V`:** GPIO của ESP32 hoạt động ở mức `3.3V`. Cần xác nhận module thẻ SD tương thích điện áp cấp/tín hiệu an toàn với ESP32 (không đẩy `5.5V` ngược vào chân `MISO` / GPIO của ESP32), còn MAX98357A nhận tín hiệu I2S `3.3V` từ ESP32 khi cấp nguồn `5V–5.5V` cho mạch công suất/loa.
+
 ### Sơ đồ chân kết nối
 
-| Thành phần | Tín hiệu / Chức năng | Chân GPIO trên ESP32-32D | Ghi chú cấu hình trong code |
+| Thành phần | Tín hiệu / Nguồn | Chân / Nguồn kết nối | Ghi chú cấu hình trong code |
 | :--- | :--- | :--- | :--- |
+| **Nguồn ngoài** | `VCC` (`5.5V`) | Cấp cho module thẻ SD & MAX98357A | Nguồn `5.5V` ngoài độc lập |
+| **Nguồn ngoài & ESP32** | `GND` | Nối chung `GND` nguồn `5.5V` + `GND` ESP32-32D | Bắt buộc để ổn định tín hiệu SPI & I2S |
 | **Thẻ SD (VSPI)** | `CS` | `GPIO 5` | `SD_CS = 5` |
 | **Thẻ SD (VSPI)** | `SCK` | `GPIO 18` | `SD_SCK = 18` |
 | **Thẻ SD (VSPI)** | `MISO` | `GPIO 19` | `SD_MISO = 19` |
@@ -66,7 +73,8 @@ Firmware được thiết kế cho bo **ESP32-D0WD-V3 (`ESP32-32D`, không có P
 
 ## 4. Lưu ý vận hành & điểm dễ gặp lỗi khi thực tế
 
-1. **Đồng bộ `version` phía backend:** ESP32 chỉ tự động tải & ghi đè `/lesson.mp3` trong chu kỳ poll khi `remoteVer != currentVersion`. Nếu server tạo/cập nhật file MP3 mới ở `/api/audio/current` nhưng `/api/audio/version` vẫn trả về `version` cũ, ESP32 sẽ không tự phát hiện bản mới (trừ khi ép tải lại khi khởi động với `FORCE_DOWNLOAD_ON_FIRST_SYNC = true`).
-2. **Độ trễ / sleep của server Render:** Gói miễn phí hoặc server cold-start có thể phản hồi chậm; kiểm tra log `[POLL] HTTP loi` nếu request vượt quá `5000 ms`.
-3. **Chất lượng & dung lượng file MP3:** Với bo không PSRAM, ưu tiên file MP3 hợp lệ, bitrate/sample rate gọn nhẹ và tránh file lỗi/rỗng (`0` bytes).
-4. **Cấu hình trước khi nạp:** Điền đúng `WIFI_SSID`, `WIFI_PASS`, `STATUS_URL`, `MP3_URL`, cùng `TARGET_HOUR` / `TARGET_MINUTE` và `PLAY_IMMEDIATELY_ON_NEW_MP3` theo kịch bản test hoặc vận hành thực tế.
+1. **Nguồn `5.5V` ngoài và GND chung:** Luôn nối chung `GND` giữa nguồn `5.5V` ngoài và ESP32-32D; nếu quên nối chung `GND`, thẻ SD hoặc MAX98357A dễ mất tín hiệu, ù/rè hoặc lỗi đọc file.
+2. **Đồng bộ `version` phía backend:** ESP32 chỉ tự động tải & ghi đè `/lesson.mp3` trong chu kỳ poll khi `remoteVer != currentVersion`. Nếu server tạo/cập nhật file MP3 mới ở `/api/audio/current` nhưng `/api/audio/version` vẫn trả về `version` cũ, ESP32 sẽ không tự phát hiện bản mới (trừ khi ép tải lại khi khởi động với `FORCE_DOWNLOAD_ON_FIRST_SYNC = true`).
+3. **Độ trễ / sleep của server Render:** Gói miễn phí hoặc server cold-start có thể phản hồi chậm; kiểm tra log `[POLL] HTTP loi` nếu request vượt quá `5000 ms`.
+4. **Chất lượng & dung lượng file MP3:** Với bo không PSRAM, ưu tiên file MP3 hợp lệ, bitrate/sample rate gọn nhẹ và tránh file lỗi/rỗng (`0` bytes).
+5. **Cấu hình trước khi nạp:** Điền đúng `WIFI_SSID`, `WIFI_PASS`, `STATUS_URL`, `MP3_URL`, cùng `TARGET_HOUR` / `TARGET_MINUTE` và `PLAY_IMMEDIATELY_ON_NEW_MP3` theo kịch bản test hoặc vận hành thực tế.
