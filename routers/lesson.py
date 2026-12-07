@@ -5,22 +5,13 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Query
 from fastapi.responses import Response
 
+from config import WEEKLY_TOPICS
+from services.audio_service import save_current_audio
 from services.llm_service import generate_smart_lesson
 from services.tts_service import text_to_speech_multivoice
 from services.variation_service import dynamic_speech_rate
 
 router = APIRouter(prefix="/lesson", tags=["Lesson"])
-
-# Danh sách chủ đề xoay vòng theo ngày trong tuần (0: Thứ Hai -> 6: Chủ Nhật)
-WEEKLY_TOPICS = {
-    0: "Ordering food and drinks at a cozy restaurant",
-    1: "Asking for directions and navigating a new city",
-    2: "Checking in at a hotel reception and requesting room services",
-    3: "Shopping for clothes, asking for sizes and discussing prices",
-    4: "Talking about hobbies, weekend plans, and casual interests",
-    5: "Making a doctor's appointment and describing common symptoms",
-    6: "Small talk with colleagues about workplace projects and coffee breaks"
-}
 
 
 @router.get("/get-audio")
@@ -28,7 +19,8 @@ async def get_lesson_audio(
     hour: int = Query(8, description="Giờ hiện tại do RTC/NTP trên ESP32 gửi lên (0-23)"),
     user_action: str = Query("normal", description="'normal': bình thường, 'too_hard': user bấm nút báo khó/đổi bài"),
     day_of_week: int | None = Query(None, description="Thứ trong tuần (0-6). Nếu để trống sẽ lấy ngày hiện tại theo giờ VN"),
-    lesson_type: str = Query("random", description="'dialogue', 'podcast', hoặc 'random'")
+    lesson_type: str = Query("random", description="'dialogue', 'podcast', hoặc 'random'"),
+    sync_esp: bool = Query(True, description="True (mặc định): Lưu file này làm current.mp3 và tăng version để ESP32 tự tải về phát")
 ):
     """
     API thông minh cho ESP32 / Client gọi trực tiếp:
@@ -117,5 +109,9 @@ async def get_lesson_audio(
         "X-Sentence-Count": str(lesson_data.get("sentence_count", 0)),
         "X-Lesson-Topic": topic
     }
+
+    if sync_esp:
+        _, version_id = await save_current_audio(audio_bytes)
+        headers["X-Audio-Version"] = version_id
 
     return Response(content=audio_bytes, media_type="audio/mpeg", headers=headers)

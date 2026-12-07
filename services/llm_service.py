@@ -6,6 +6,7 @@ from google import genai
 from openai import OpenAI
 
 from config import GEMINI_API_KEY
+from config import GROQ_API_KEY
 from services.variation_service import dynamic_sentence_count
 
 # Khởi tạo Gemini Client
@@ -101,8 +102,8 @@ async def generate_smart_lesson(
             f"- Keep pacing natural and interesting, written strictly as spoken words only.\n"
         )
 
-    # Tầng 1: Gemini
-    gemini_models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    # Tầng 1: Gemini (Dùng model mới nhất từ danh sách của bạn)
+    gemini_models = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash"]
     for model_name in gemini_models:
         try:
             print(f"🔄 [Gemini Engine] Gọi '{model_name}'...")
@@ -131,11 +132,11 @@ async def generate_smart_lesson(
     # Tầng 2: Groq
     if groq_client:
         groq_models = list(dict.fromkeys([
-            os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b"),
             "openai/gpt-oss-20b",
-            "meta-llama/llama-4-scout-17b-16e-instruct"
+            "openai/gpt-oss-120b"
         ]))
-
+        
         for g_model in groq_models:
             try:
                 print(f"🔄 [Groq Engine] Gọi '{g_model}'...")

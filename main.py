@@ -1,34 +1,42 @@
 import random
-from pathlib import Path
 from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from config import STORAGE_DIR
 from routers.lesson import router as lesson_router
-from services.audio_service import generate_daily_audio
+from services.audio_service import (
+    ensure_storage_dir,
+    generate_daily_audio,
+    get_current_version,
+    save_current_audio,
+)
 from services.llm_service import generate_smart_lesson
 from services.tts_service import text_to_speech_multivoice
 from services.variation_service import dynamic_speech_rate
 
 scheduler = AsyncIOScheduler()
+NO_CACHE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
-        storage_dir = Path(STORAGE_DIR)
-        if not storage_dir.is_absolute():
-            storage_dir = Path(__file__).resolve().parent / storage_dir
+        storage_dir = ensure_storage_dir()
 
         if not (storage_dir / "current.mp3").exists():
             print("🔄 No daily audio found yet; generating on startup...")
             await generate_daily_audio()
+        else:
+            get_current_version()
 
         # Lịch tự động 0h00 mỗi ngày (chế độ bình thường)
         scheduler.add_job(
@@ -110,7 +118,13 @@ async def generate_lesson_endpoint(request: LessonRequest):
 
 
 @app.post("/api/generate-lesson-audio")
-async def generate_lesson_audio_endpoint(request: LessonRequest):
+async def generate_lesson_audio_endpoint(
+    request: LessonRequest,
+    sync_esp: bool = Query(
+        default=True,
+        description="True (mặc định): Lưu thành current.mp3 và cập nhật version để ESP32 tự động tải về phát."
+    )
+):
     try:
         chosen_type = request.lesson_type
         if chosen_type == "random":
@@ -141,7 +155,12 @@ async def generate_lesson_audio_endpoint(request: LessonRequest):
             speech_rate=dynamic_rate
         )
 
-        return Response(content=audio_bytes, media_type="audio/mpeg")
+        headers = {}
+        if sync_esp:
+            _, version_id = await save_current_audio(audio_bytes)
+            headers["X-Audio-Version"] = version_id
+
+        return Response(content=audio_bytes, media_type="audio/mpeg", headers=headers)
 
     except Exception as e:
         print(f"❌ Lỗi audio endpoint: {e}")
@@ -181,24 +200,16 @@ async def generate_daily_audio_endpoint(
 @app.get("/api/audio/version")
 async def get_audio_version():
     """Endpoint nhẹ để ESP32 kiểm tra xem trên Server vừa có bản MP3 mới (do 0h00 hoặc do Demo) hay chưa"""
-    storage_dir = Path(STORAGE_DIR)
-    if not storage_dir.is_absolute():
-        storage_dir = Path(__file__).resolve().parent / storage_dir
-
-    version_file = storage_dir / "version.txt"
-    if not version_file.exists():
-        return {"version": "0"}
-
-    return {"version": version_file.read_text(encoding="utf-8").strip()}
+    return JSONResponse(
+        content={"version": get_current_version()},
+        headers=NO_CACHE_HEADERS,
+    )
 
 
 @app.get("/api/audio/current")
 async def get_current_audio():
     """Endpoint để ESP32 tải file current.mp3 về thẻ nhớ SD"""
-    storage_dir = Path(STORAGE_DIR)
-    if not storage_dir.is_absolute():
-        storage_dir = Path(__file__).resolve().parent / storage_dir
-
+    storage_dir = ensure_storage_dir()
     file_path = storage_dir / "current.mp3"
 
     if not file_path.exists():
@@ -208,7 +219,8 @@ async def get_current_audio():
     return FileResponse(
         file_path,
         media_type="audio/mpeg",
-        filename="current.mp3"
+        filename="current.mp3",
+        headers=NO_CACHE_HEADERS,
     )
 
 
