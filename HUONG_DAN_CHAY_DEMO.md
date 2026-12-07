@@ -2,17 +2,24 @@
 
 Tài liệu này hướng dẫn cách chạy Backend FastAPI, giữ nguyên cơ chế tự động tạo bài lúc **00:00 mỗi ngày**, và thao tác tạo bài MP3 mới để demo cho ESP32 tự động tải về phát.
 
+## Link Server Chính Thức (Render)
+
+- **Swagger UI (thao tác demo):** https://iot2-english-listening-model-1.onrender.com/docs
+- **Kiểm tra version ESP32:** https://iot2-english-listening-model-1.onrender.com/api/audio/version
+- **Tải file MP3 hiện tại:** https://iot2-english-listening-model-1.onrender.com/api/audio/current
+- **Xem tiến độ học (Chặng 7 ngày / Streak / XP):** https://iot2-english-listening-model-1.onrender.com/api/progress
+
 ---
 
 ## 1. Cấu Hình Biến Môi Trường
 
-Thiết lập trong file `.env` (khi chạy local) hoặc **Variables** (khi deploy trên Railway):
+Thiết lập trong file `.env` (khi chạy local) hoặc **Environment Variables** (trên Render / Railway):
 
 | Biến | Mặc định | Mô tả |
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | `""` | API key cho Gemini (tầng LLM chính) |
 | `GROQ_API_KEY` | `""` | API key cho Groq (tầng LLM dự phòng) |
-| `STORAGE_DIR` | `storage/audio` | Thư mục lưu `current.mp3` và `version.txt`. Trên Railway có gắn Volume `/data` nên đặt `/data/audio` |
+| `STORAGE_DIR` | `storage/audio` | Thư mục lưu `current.mp3`, `version.txt` và `progress.json`. Nếu có gắn Persistent Disk/Volume (vd `/data`) nên đặt `/data/audio` |
 | `DAILY_LEVEL` | `A2` | Cấp độ CEFR cho bài chạy tự động hằng ngày |
 | `DAILY_DURATION` | `1 min` | Độ dài gốc (`1 min`, `1.5 min`, `1.75 min`, `2 min`) nếu không đặt `DAILY_SENTENCE_COUNT` |
 | `DAILY_SENTENCE_COUNT` | *(trống)* | Tuỳ chọn: điền số nguyên (vd `10`) nếu muốn cố định số câu cho bài tự động 00:00 |
@@ -21,9 +28,10 @@ Thiết lập trong file `.env` (khi chạy local) hoặc **Variables** (khi dep
 
 ## 2. Cách Chạy Server
 
-### Chạy trên Railway (Production)
-1. Push code mới nhất lên nhánh đang liên kết với Railway và chờ deploy xong (`Procfile` chạy lệnh `uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}`).
+### Chạy trên Server chính thức (Render / Railway)
+1. Push code mới nhất lên nhánh đang liên kết với Render/Railway và chờ deploy xong (`uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}`).
 2. **Không cần** bật thêm service `worker.py` riêng, vì `main.py` đã tích hợp sẵn bộ lập lịch tự động lúc **00:00**.
+3. Lưu ý nếu server vừa sleep (Render free tier), request đầu tiên có thể mất vài chục giây để khởi động lại (`cold start`).
 
 ### Chạy trên máy cá nhân (Local)
 ```powershell
@@ -52,7 +60,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 > Đảm bảo ESP32 đã kết nối Wi-Fi và trỏ đúng domain server đang chạy.
 
 ### Bước 1: Mở Swagger UI & ghi nhớ version cũ
-1. Mở trình duyệt truy cập: `<URL_SERVER>/docs`
+1. Mở trình duyệt truy cập: https://iot2-english-listening-model-1.onrender.com/docs *(hoặc `http://127.0.0.1:8000/docs` nếu chạy local)*
 2. Mở endpoint **`GET /api/audio/version`** -> bấm **Try it out** -> **Execute**.
 3. Ghi lại giá trị `"version"` hiện tại (ví dụ `{"version": "1794883487"}`).
 
@@ -141,7 +149,8 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 - **ESP32 không tự tải bài mới:**
   - Kiểm tra lại `GET /api/audio/version` xem `version` đã tăng chưa.
   - Nếu gọi `POST /api/generate-lesson-audio` hoặc `GET /lesson/get-audio`, đảm bảo `sync_esp` đang để `true`.
-  - Đảm bảo ESP32 không trỏ nhầm URL local/server cũ, và nếu chạy trên Railway nhớ chờ deploy commit mới nhất hoàn tất.
+  - Đảm bảo ESP32 không trỏ nhầm URL local/server cũ, và nhớ chờ Render/Railway deploy commit mới nhất hoàn tất.
+  - Nếu ESP32 báo timeout ở lần gọi đầu sau khi server ngủ trên Render, chờ 1 chu kỳ poll kế tiếp hoặc mở sẵn link `/docs` trước khi demo để đánh thức server.
 - **Tạo thủ công 1 bài daily bằng script (tuỳ chọn):**
   ```powershell
   python -m scripts.run_daily_audio
