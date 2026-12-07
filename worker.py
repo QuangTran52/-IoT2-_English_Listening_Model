@@ -11,6 +11,7 @@ async def main():
     scheduler = AsyncIOScheduler()
     scheduler.add_job(
         generate_daily_audio,
+        kwargs={"is_scheduled": True},
         trigger=CronTrigger(
             hour=0,
             minute=0,

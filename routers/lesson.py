@@ -9,7 +9,12 @@ from config import WEEKLY_TOPICS
 from services.audio_service import save_current_audio
 from services.llm_service import generate_smart_lesson, resolve_lesson_type
 from services.tts_service import text_to_speech_multivoice
-from services.variation_service import dynamic_speech_rate
+from services.variation_service import (
+    apply_user_feedback,
+    compute_adaptive_lesson_plan,
+    load_progress,
+    progress_headers,
+)
 
 router = APIRouter(prefix="/lesson", tags=["Lesson"])
 
@@ -17,7 +22,10 @@ router = APIRouter(prefix="/lesson", tags=["Lesson"])
 @router.get("/get-audio")
 async def get_lesson_audio(
     hour: int = Query(8, description="Giờ hiện tại do RTC/NTP trên ESP32 gửi lên (0-23)"),
-    user_action: str = Query("normal", description="'normal': bình thường, 'too_hard': user bấm nút báo khó/đổi bài"),
+    user_action: Literal["normal", "completed", "too_hard", "too_easy"] = Query(
+        "normal",
+        description="'normal': bình thường, 'completed': hoàn thành bài, 'too_hard': bấm nút báo khó, 'too_easy': dễ quá",
+    ),
     day_of_week: int | None = Query(None, description="Thứ trong tuần (0-6). Nếu để trống sẽ lấy ngày hiện tại theo giờ VN"),
     lesson_type: Literal["dialogue", "conversation", "podcast", "random"] = Query("random", description="'dialogue'/'conversation', 'podcast', hoặc 'random'"),
     sentence_count: int | None = Query(None, ge=2, le=40, description="Số lượng câu mong muốn (2 - 40 câu). Để trống sẽ tự chọn theo khung giờ."),
@@ -64,18 +72,30 @@ async def get_lesson_audio(
     else:
         final_cefr = base_cefr
 
-    # --- 4. XỬ LÝ LOẠI BÀI HỌC & BƯỚC DAO ĐỘNG (VARIATION STEP) ---
+    # --- 4. XỬ LÝ LOẠI BÀI HỌC & TIẾN ĐỘ CHẶNG 7 NGÀY ---
     chosen_type = resolve_lesson_type(lesson_type)
+    duration_count_map = {"1 min": 6, "1.5 min": 8, "1.75 min": 10}
+    base_count = duration_count_map.get(target_duration, 6)
 
-    # Kết hợp ngày trong năm và giờ hiện tại để tạo step dao động tự nhiên
-    variation_step = now_vn.timetuple().tm_yday + hour
+    if user_action != "normal":
+        state, unlocked = apply_user_feedback(
+            action=user_action,
+            advance_day=(user_action in ("completed", "too_easy")),
+            today=now_vn.date(),
+        )
+    else:
+        state, unlocked = load_progress(), []
 
-    final_speech_rate = dynamic_speech_rate(
+    plan = compute_adaptive_lesson_plan(
         base_rate=base_speed,
-        step=variation_step,
-        spread=0.12,
-        phase=0.25
+        base_count=base_count,
+        user_action=user_action,
+        progress_state=state,
+        newly_unlocked=unlocked,
+        use_comfort_rate=False,
     )
+    final_speech_rate = plan["speech_rate"]
+    variation_step = plan["day_in_stage"] - 1
 
     # --- 5. GỌI LLM SINH KỊCH BẢN ---
     lesson_data = await generate_smart_lesson(
@@ -84,12 +104,13 @@ async def get_lesson_audio(
         target_duration=target_duration,
         lesson_type=chosen_type,
         variation_step=variation_step,
-        sentence_count=sentence_count,
+        sentence_count=sentence_count if sentence_count is not None else plan["sentence_count"],
     )
 
     script_text = lesson_data["script"]
     print(
         f"📖 [Server Log] Thứ: {day_of_week + 2} | Giờ: {hour}h | "
+        f"Stage {plan['stage']} Day {plan['day_in_stage']}/{plan['stage_length']} ({plan['phase_label']}) | "
         f"Cấp độ: {final_cefr} | Kiểu: {chosen_type} | Rate: {final_speech_rate} | Chủ đề: {topic}"
     )
     print(f"📝 Nội dung:\n{script_text}\n")
@@ -107,7 +128,8 @@ async def get_lesson_audio(
         "X-Lesson-Type": chosen_type,
         "X-Playback-Speed": str(final_speech_rate),
         "X-Sentence-Count": str(lesson_data.get("sentence_count", 0)),
-        "X-Lesson-Topic": topic
+        "X-Lesson-Topic": topic,
+        **progress_headers(plan),
     }
 
     if sync_esp:

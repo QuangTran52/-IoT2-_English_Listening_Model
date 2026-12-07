@@ -17,7 +17,12 @@ from services.audio_service import (
 )
 from services.llm_service import generate_smart_lesson, resolve_lesson_type
 from services.tts_service import text_to_speech_multivoice
-from services.variation_service import dynamic_speech_rate
+from services.variation_service import (
+    apply_user_feedback,
+    compute_adaptive_lesson_plan,
+    progress_headers,
+    reset_progress,
+)
 
 scheduler = AsyncIOScheduler()
 NO_CACHE_HEADERS = {
@@ -34,13 +39,14 @@ async def lifespan(app: FastAPI):
 
         if not (storage_dir / "current.mp3").exists():
             print("🔄 No daily audio found yet; generating on startup...")
-            await generate_daily_audio()
+            await generate_daily_audio(is_scheduled=True)
         else:
             get_current_version()
 
         # Lịch tự động 0h00 mỗi ngày (chế độ bình thường)
         scheduler.add_job(
             generate_daily_audio,
+            kwargs={"is_scheduled": True},
             trigger=CronTrigger(
                 hour=0,
                 minute=0,
@@ -97,10 +103,31 @@ class LessonRequest(BaseModel):
     )
 
 
-async def _build_lesson_from_request(request: LessonRequest) -> tuple[str, dict, float]:
+class FeedbackRequest(BaseModel):
+    action: Literal["completed", "too_hard", "too_easy"] = Field(
+        default="completed",
+        description="'completed': hoàn thành bài, 'too_hard': quá khó (giảm tốc), 'too_easy': dễ quá (tăng tốc)",
+    )
+    advance_day: bool = Field(
+        default=True,
+        description="True: chuyển sang ngày tiếp theo trong chặng 7 ngày (khi action là completed/too_easy).",
+    )
+    regenerate_audio: bool = Field(
+        default=False,
+        description="True: tạo ngay file current.mp3 mới theo mức độ vừa điều chỉnh để ESP32 tải lại.",
+    )
+
+
+async def _build_lesson_from_request(request: LessonRequest) -> tuple[str, dict, float, dict]:
     chosen_type = resolve_lesson_type(request.lesson_type)
     app.state.lesson_counter += 1
     variation_step = app.state.lesson_counter
+
+    plan = compute_adaptive_lesson_plan(
+        base_rate=request.speech_rate,
+        base_count=request.sentence_count,
+        use_comfort_rate=False,
+    )
 
     result = await generate_smart_lesson(
         topic_detail=request.topic_detail,
@@ -110,19 +137,13 @@ async def _build_lesson_from_request(request: LessonRequest) -> tuple[str, dict,
         sentence_count=request.sentence_count,
     )
 
-    dynamic_rate = dynamic_speech_rate(
-        base_rate=request.speech_rate,
-        step=variation_step,
-        spread=0.18,
-        phase=0.25,
-    )
-    return chosen_type, result, dynamic_rate
+    return chosen_type, result, plan["speech_rate"], plan
 
 
 @app.post("/api/generate-lesson")
 async def generate_lesson_endpoint(request: LessonRequest):
     try:
-        chosen_type, result, dynamic_rate = await _build_lesson_from_request(request)
+        chosen_type, result, dynamic_rate, plan = await _build_lesson_from_request(request)
 
         return {
             "status": "success",
@@ -131,6 +152,7 @@ async def generate_lesson_endpoint(request: LessonRequest):
             "sentence_count": result.get("sentence_count", request.sentence_count),
             "speech_rate": dynamic_rate,
             "content": result["script"],
+            "progress": plan,
         }
 
     except Exception as e:
@@ -147,7 +169,7 @@ async def generate_lesson_audio_endpoint(
     )
 ):
     try:
-        chosen_type, result, dynamic_rate = await _build_lesson_from_request(request)
+        chosen_type, result, dynamic_rate, plan = await _build_lesson_from_request(request)
 
         script = result["script"]
         audio_bytes = await text_to_speech_multivoice(
@@ -159,6 +181,7 @@ async def generate_lesson_audio_endpoint(
         headers = {
             "X-Lesson-Type": chosen_type,
             "X-Sentence-Count": str(result.get("sentence_count", request.sentence_count)),
+            **progress_headers(plan),
         }
         if sync_esp:
             _, version_id = await save_current_audio(audio_bytes)
@@ -191,10 +214,18 @@ async def generate_daily_audio_endpoint(
         le=40,
         description="(Tuỳ chọn khi Demo) Số lượng câu muốn tạo (2 - 40 câu)."
     ),
+    advance_day: bool = Query(
+        default=False,
+        description="(Tuỳ chọn khi Demo) Đặt True để tiến sang ngày tiếp theo trong chặng 7 ngày ngay lập tức."
+    ),
+    user_action: Literal["normal", "completed", "too_hard", "too_easy"] = Query(
+        default="normal",
+        description="(Tuỳ chọn khi Demo) Giả lập phản hồi người dùng ('normal', 'completed', 'too_hard', 'too_easy')."
+    ),
 ):
     """
     - Bình thường 0h00 Cronjob gọi vào (không truyền tham số) -> Lấy đúng chủ đề của ngày hôm đó.
-    - Khi Demo: Nhập custom_topic / lesson_type / sentence_count hoặc bật force_random_topic=True -> Tạo bài mới chen ngang ngay lập tức!
+    - Khi Demo: Có thể tuỳ chỉnh chủ đề, kiểu bài, số câu, nhảy ngày chặng 7 ngày hoặc giả lập nút bấm.
     """
     try:
         info = await generate_daily_audio(
@@ -202,6 +233,8 @@ async def generate_daily_audio_endpoint(
             force_random_topic=force_random_topic,
             lesson_type=lesson_type,
             sentence_count=sentence_count,
+            advance_day=advance_day,
+            user_action=user_action,
         )
         return {
             "status": "success",
@@ -211,6 +244,56 @@ async def generate_daily_audio_endpoint(
     except Exception as e:
         print(f"❌ Lỗi khi generate daily audio: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/progress")
+async def get_progress():
+    """Trả về tiến độ chặng 7 ngày, chuỗi ngày (streak), XP, cấp bậc và thành tựu để hiển thị lên App/Web/OLED."""
+    return JSONResponse(
+        content={"status": "success", "data": compute_adaptive_lesson_plan()},
+        headers=NO_CACHE_HEADERS,
+    )
+
+
+@app.post("/api/progress/feedback")
+async def post_progress_feedback(request: FeedbackRequest):
+    """Ghi nhận phản hồi nút bấm ('completed', 'too_hard', 'too_easy') để điều chỉnh tốc độ, cộng XP và mở khoá thành tựu."""
+    try:
+        state, unlocked = apply_user_feedback(
+            action=request.action,
+            advance_day=request.advance_day,
+        )
+        plan = compute_adaptive_lesson_plan(
+            user_action=request.action,
+            progress_state=state,
+            newly_unlocked=unlocked,
+        )
+
+        generated = None
+        if request.regenerate_audio:
+            generated = await generate_daily_audio()
+            plan = generated["progress"]
+
+        return {
+            "status": "success",
+            "action": request.action,
+            "data": plan,
+            "audio_version": generated["version"] if generated else get_current_version(),
+        }
+    except Exception as e:
+        print(f"❌ Lỗi cập nhật progress feedback: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/progress/reset")
+async def reset_progress_endpoint():
+    """Đưa tiến độ (Chặng/Streak/XP/Thành tựu) về trạng thái ban đầu để test lại từ đầu."""
+    state = reset_progress()
+    return {
+        "status": "success",
+        "message": "Progress reset to Stage 1 Day 1.",
+        "data": compute_adaptive_lesson_plan(progress_state=state),
+    }
 
 
 @app.get("/api/audio/version")
