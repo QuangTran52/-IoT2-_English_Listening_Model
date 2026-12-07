@@ -1,4 +1,5 @@
 import os
+import random
 import re
 import asyncio
 
@@ -50,29 +51,43 @@ def _sanitize_llm_script(raw_script: str, is_dialogue: bool) -> str:
     return "\n".join(cleaned_lines).strip()
 
 
+def resolve_lesson_type(lesson_type: str) -> str:
+    """Chuẩn hóa kiểu bài ('conversation' -> 'dialogue', 'random' -> chọn ngẫu nhiên)."""
+    normalized = (lesson_type or "random").strip().lower()
+    if normalized == "random":
+        return random.choice(["dialogue", "podcast"])
+    if normalized in ("dialogue", "conversation"):
+        return "dialogue"
+    return "podcast"
+
+
 async def generate_smart_lesson(
     topic_detail: str,
     cefr_level: str = "A2",
     target_duration: str = "1 min",
     lesson_type: str = "dialogue",
-    variation_step: int = 0
+    variation_step: int = 0,
+    sentence_count: int | None = None,
 ) -> dict:
-    base_sentence_map = {
-        "1 min": 6,
-        "1.5 min": 8,
-        "1.75 min": 10,
-        "2 min": 12
-    }
-    base_sentence = base_sentence_map.get(target_duration, 6)
+    if sentence_count is not None:
+        final_count = max(2, min(40, int(sentence_count)))
+    else:
+        base_sentence_map = {
+            "1 min": 6,
+            "1.5 min": 8,
+            "1.75 min": 10,
+            "2 min": 12
+        }
+        base_sentence = base_sentence_map.get(target_duration, 6)
 
-    dynamic_count = dynamic_sentence_count(
-        base_count=base_sentence,
-        step=variation_step,
-        spread=2,
-        phase=0.2
-    )
+        final_count = dynamic_sentence_count(
+            base_count=base_sentence,
+            step=variation_step,
+            spread=2,
+            phase=0.2
+        )
 
-    is_dialogue = (lesson_type == "dialogue")
+    is_dialogue = (lesson_type or "").strip().lower() in ("dialogue", "conversation")
 
     if is_dialogue:
         system_instruction = (
@@ -83,7 +98,7 @@ async def generate_smart_lesson(
         user_prompt = (
             f"Write a short, realistic English daily conversation focusing strictly on: '{topic_detail}'.\n"
             f"- CEFR Level: {cefr_level}.\n"
-            f"- Required approximate sentence count: {dynamic_count} lines.\n"
+            f"- Required sentence count: {final_count} dialogue lines.\n"
             f"- Keep it natural and engaging.\n"
             f"- Strictly use this exact format without any extra text:\n"
             f"A: Hello, how can I help you today?\n"
@@ -98,7 +113,7 @@ async def generate_smart_lesson(
         user_prompt = (
             f"Write a short English podcast monologue about: '{topic_detail}'.\n"
             f"- CEFR Level: {cefr_level}.\n"
-            f"- Required approximate sentence count: {dynamic_count} sentences.\n"
+            f"- Required sentence count: {final_count} sentences.\n"
             f"- Keep pacing natural and interesting, written strictly as spoken words only.\n"
         )
 
@@ -123,7 +138,7 @@ async def generate_smart_lesson(
                     "script": clean_script,
                     "level": cefr_level,
                     "duration": target_duration,
-                    "sentence_count": dynamic_count
+                    "sentence_count": final_count
                 }
 
         except Exception as e:
@@ -149,7 +164,7 @@ async def generate_smart_lesson(
                             {"role": "user", "content": user_prompt}
                         ],
                         temperature=0.4,
-                        max_tokens=500
+                        max_tokens=min(2500, max(500, final_count * 45))
                     ),
                     timeout=12.0
                 )
@@ -162,23 +177,30 @@ async def generate_smart_lesson(
                         "script": clean_script,
                         "level": cefr_level,
                         "duration": target_duration,
-                        "sentence_count": dynamic_count
+                        "sentence_count": final_count
                     }
 
             except Exception as e:
                 print(f"⚠️ Groq '{g_model}' lỗi: {e}")
 
     # Fallback an toàn
-    fallback_script = (
-        f"A: Hello! Let's learn about {topic_detail}.\n"
-        f"B: Great! We can practice together.\n"
-        f"A: Today we will focus on this topic.\n"
-        f"B: Nice! Let's keep learning step by step."
-    )
+    if is_dialogue:
+        fallback_script = (
+            f"A: Hello! Let's learn about {topic_detail}.\n"
+            f"B: Great! We can practice together.\n"
+            f"A: Today we will focus on this topic.\n"
+            f"B: Nice! Let's keep learning step by step."
+        )
+    else:
+        fallback_script = (
+            f"Hello! Today let's talk about {topic_detail}. "
+            f"This is a useful topic for daily English practice. "
+            f"Let's listen carefully and repeat each sentence step by step."
+        )
 
     return {
         "script": fallback_script,
         "level": cefr_level,
         "duration": target_duration,
-        "sentence_count": dynamic_count
+        "sentence_count": final_count
     }

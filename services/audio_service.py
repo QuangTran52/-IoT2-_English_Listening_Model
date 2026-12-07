@@ -12,10 +12,11 @@ from config import (
     STORAGE_DIR,
     DAILY_LEVEL,
     DAILY_DURATION,
+    DAILY_SENTENCE_COUNT,
     DAILY_LESSON_TYPE,
     WEEKLY_TOPICS,
 )
-from services.llm_service import generate_smart_lesson
+from services.llm_service import generate_smart_lesson, resolve_lesson_type
 from services.tts_service import text_to_speech_multivoice
 from services.variation_service import dynamic_speech_rate
 
@@ -120,11 +121,13 @@ async def save_current_audio(audio_bytes: bytes) -> tuple[Path, str]:
 
 async def generate_daily_audio(
     custom_topic: str | None = None,
-    force_random_topic: bool = False
+    force_random_topic: bool = False,
+    lesson_type: str | None = None,
+    sentence_count: int | None = None,
 ) -> dict:
     """
     - Khi chạy tự động lúc 0h00: custom_topic=None, force_random_topic=False -> Lấy chủ đề theo Thứ.
-    - Khi chạy Demo chen ngang: Có thể truyền custom_topic hoặc bốc ngẫu nhiên chủ đề khác.
+    - Khi chạy Demo chen ngang: Có thể truyền custom_topic, force_random_topic, lesson_type, sentence_count.
     """
     now_vn = datetime.datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
 
@@ -136,13 +139,12 @@ async def generate_daily_audio(
     else:
         topic = WEEKLY_TOPICS.get(now_vn.weekday(), "Daily conversation and greeting")
 
-    # 2. Xử lý random giữa dialogue và podcast
-    chosen_type = DAILY_LESSON_TYPE
-    if chosen_type == "random":
-        chosen_type = random.choice(["dialogue", "podcast"])
+    # 2. Xử lý kiểu bài (dialogue / conversation / podcast / random)
+    chosen_type = resolve_lesson_type(lesson_type or DAILY_LESSON_TYPE)
+    effective_sentence_count = sentence_count if sentence_count is not None else DAILY_SENTENCE_COUNT
 
     # 3. Tính step dao động (0h00 dùng ngày trong năm, Demo dùng số ngẫu nhiên để thấy rõ sự khác biệt)
-    if custom_topic or force_random_topic:
+    if custom_topic or force_random_topic or lesson_type or sentence_count is not None:
         step = random.randint(1, 365)
     else:
         step = now_vn.timetuple().tm_yday
@@ -159,7 +161,8 @@ async def generate_daily_audio(
         cefr_level=DAILY_LEVEL,
         target_duration=DAILY_DURATION,
         lesson_type=chosen_type,
-        variation_step=step
+        variation_step=step,
+        sentence_count=effective_sentence_count,
     )
 
     # 5. Chuyển kịch bản thành giọng nói MP3

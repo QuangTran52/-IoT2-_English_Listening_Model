@@ -1,5 +1,5 @@
 import datetime
-import random
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query
@@ -7,7 +7,7 @@ from fastapi.responses import Response
 
 from config import WEEKLY_TOPICS
 from services.audio_service import save_current_audio
-from services.llm_service import generate_smart_lesson
+from services.llm_service import generate_smart_lesson, resolve_lesson_type
 from services.tts_service import text_to_speech_multivoice
 from services.variation_service import dynamic_speech_rate
 
@@ -19,7 +19,8 @@ async def get_lesson_audio(
     hour: int = Query(8, description="Giờ hiện tại do RTC/NTP trên ESP32 gửi lên (0-23)"),
     user_action: str = Query("normal", description="'normal': bình thường, 'too_hard': user bấm nút báo khó/đổi bài"),
     day_of_week: int | None = Query(None, description="Thứ trong tuần (0-6). Nếu để trống sẽ lấy ngày hiện tại theo giờ VN"),
-    lesson_type: str = Query("random", description="'dialogue', 'podcast', hoặc 'random'"),
+    lesson_type: Literal["dialogue", "conversation", "podcast", "random"] = Query("random", description="'dialogue'/'conversation', 'podcast', hoặc 'random'"),
+    sentence_count: int | None = Query(None, ge=2, le=40, description="Số lượng câu mong muốn (2 - 40 câu). Để trống sẽ tự chọn theo khung giờ."),
     sync_esp: bool = Query(True, description="True (mặc định): Lưu file này làm current.mp3 và tăng version để ESP32 tự tải về phát")
 ):
     """
@@ -64,9 +65,7 @@ async def get_lesson_audio(
         final_cefr = base_cefr
 
     # --- 4. XỬ LÝ LOẠI BÀI HỌC & BƯỚC DAO ĐỘNG (VARIATION STEP) ---
-    chosen_type = lesson_type
-    if chosen_type == "random":
-        chosen_type = random.choice(["dialogue", "podcast"])
+    chosen_type = resolve_lesson_type(lesson_type)
 
     # Kết hợp ngày trong năm và giờ hiện tại để tạo step dao động tự nhiên
     variation_step = now_vn.timetuple().tm_yday + hour
@@ -84,7 +83,8 @@ async def get_lesson_audio(
         cefr_level=final_cefr,
         target_duration=target_duration,
         lesson_type=chosen_type,
-        variation_step=variation_step
+        variation_step=variation_step,
+        sentence_count=sentence_count,
     )
 
     script_text = lesson_data["script"]
